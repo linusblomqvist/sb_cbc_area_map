@@ -115,7 +115,7 @@ hyperlink_data <- sb_cbc_areas_with_hotspots %>%
     hyperlinks = paste0(
       "<a href='https://ebird.org/hotspot/",
       code,
-      "/about'>",
+      "/about' target='_blank' rel='noopener noreferrer'>",
       hotspot_name, 
       "</a>"
     ) %>%

@@ -12,8 +12,94 @@ sf_data <- readRDS("output/sb_cbc_areas.rds")
 # Load encoded species query string(s)
 source("species_groups.R", local = TRUE)
 
+# Santa Barbara count circle (Audubon circle CASB): 7.5-mile radius around the
+# Cathedral Oaks Rd overpass of Hwy 154
+circle_center <- c(lng = -119.7627, lat = 34.4512)
+circle_crs <- paste0(
+  "+proj=aeqd +lat_0=", circle_center[["lat"]],
+  " +lon_0=", circle_center[["lng"]], " +datum=WGS84 +units=m"
+)
+count_circle <- st_sfc(st_point(c(0, 0)), crs = circle_crs) %>%
+  st_buffer(7.5 * 1609.344, nQuadSegs = 90) %>%
+  st_transform(4326)
+
+# Map extent showing every area and the whole count circle
+full_extent <- st_bbox(c(st_geometry(sf_data), count_circle))
+
+fit_full_extent <- function(map) {
+  fitBounds(
+    map,
+    lng1 = as.numeric(full_extent$xmin),
+    lat1 = as.numeric(full_extent$ymin),
+    lng2 = as.numeric(full_extent$xmax),
+    lat2 = as.numeric(full_extent$ymax)
+  )
+}
+
+# Earlier spellings of renamed areas, so links shared before the rename still work
+area_aliases <- c(
+  "North SB--Calvary Cemetary" = "North SB--Calvary Cemetery",
+  "Mountains--East Camino Cielo--between 154 and Paintyed Cave Road" =
+    "Mountains--East Camino Cielo--between 154 and Painted Cave Road",
+  "Mountains--East Camino Cielo--betwen Arroyo Burro trailhead and La Cumbre Peak" =
+    "Mountains--East Camino Cielo--between Arroyo Burro trailhead and La Cumbre Peak",
+  "South Goleta--Attascadero Creek--Ward to Patterson" =
+    "South Goleta--Atascadero Creek--Ward to Patterson",
+  "Montecito--Central Monetcito" = "Montecito--Central Montecito"
+)
+
+# The app's own address path. shinyapps.io serves the page with a base address
+# holding a per-session worker id ("_w_<id>/"), so a relative link written to
+# the address bar would pick that id up; an absolute path does not. Ids already
+# present (from a link copied while they were being added) are removed.
+app_path <- function(session) {
+  gsub("_w_[0-9a-f]+/", "", session$clientData$url_pathname)
+}
+
+# An area description as its text followed by any URLs it contains as named links
+render_description <- function(description) {
+  if (is.na(description) || !nzchar(trimws(description))) {
+    return(tags$p("No description for this area."))
+  }
+  url_pattern <- "https?://[^\\s<]+"
+  urls <- str_extract_all(description, url_pattern)[[1]]
+  text <- str_squish(str_remove_all(description, url_pattern))
+  links <- lapply(urls, function(url) {
+    label <- if (str_detect(url, fixed("alltrails.com"))) {
+      "AllTrails page"
+    } else if (str_detect(url, fixed("ebird.org/hotspot"))) {
+      "eBird hotspot page"
+    } else {
+      url
+    }
+    tags$a(href = url, target = "_blank", rel = "noopener noreferrer", label)
+  })
+  tagList(
+    if (nzchar(text)) tags$p(text),
+    if (length(links) > 0) {
+      tags$p(Reduce(function(shown, link) tagList(shown, " \u00b7 ", link), links))
+    }
+  )
+}
+
 ui <- fluidPage(
-  tags$head(includeHTML("google-analytics.Rhtml")),
+  tags$head(
+    includeHTML("google-analytics.Rhtml"),
+    # The map fills the window height; on narrow screens, where the sidebar
+    # stacks above it, it takes part of the screen so the page still scrolls
+    tags$style(HTML("
+      /* Keep the text cursor on the same line as the selected area name, even
+         when the name wraps or fills the line: otherwise the field is taller
+         while focused, and the Reset map button moves away mid-click when the
+         field loses focus */
+      .selectize-control.single .selectize-input > .item { display: inline; }
+      .selectize-control.single .selectize-input.has-items > input { margin-right: -4px !important; }
+      #map { min-height: 400px; }
+      @media (max-width: 767px) {
+        #map { height: 60vh !important; }
+      }
+    "))
+  ),
   titlePanel("Santa Barbara CBC Areas"),
   
   sidebarLayout(
@@ -35,25 +121,24 @@ ui <- fluidPage(
       uiOutput("hotspot_links"),
       hr(),
       h4("Target species"),
-      uiOutput("recent_observations"),
-      hr(),
-      h4("Shareable link"),
-      uiOutput("shareable_link")
+      uiOutput("recent_observations")
     ),
     mainPanel(
-      leafletOutput("map", width = "100%", height = "500px")
+      leafletOutput("map", width = "100%", height = "calc(100vh - 140px)")
     )
   ),
   
   tags$footer(
     style = "position: relative; margin-top: 20px; width: 100%; background-color: #f8f9fa; padding: 10px; text-align: center; font-size: 12px; color: #6c757d;",
-    "For more information about Santa Barbara County Christmas Bird Count circles, click ",
-    tags$a(href = "https://santabarbaraaudubon.org/santa-barbara-christmas-bird-count/", target = "_blank", "here.")
+    tags$a(
+      href = "https://santabarbaraaudubon.org/santa-barbara-christmas-bird-count/",
+      target = "_blank",
+      "More information about Santa Barbara County Christmas Bird Count circles"
+    )
   )
 )
 
 server <- function(input, output, session) {
-  selected_description <- reactiveVal("Select an area to see its description.")
   selected_birdview_url <- reactiveVal(NULL)
   
   # Handle query string on load
@@ -61,17 +146,53 @@ server <- function(input, output, session) {
     query <- parseQueryString(session$clientData$url_search)
     if (!is.null(query$area)) {
       decoded_area <- URLdecode(query$area)
+      if (decoded_area %in% names(area_aliases)) {
+        decoded_area <- area_aliases[[decoded_area]]
+      }
       if (decoded_area %in% sf_data$Name) {
         updateSelectInput(session, "polygon_select", selected = decoded_area)
+      } else {
+        updateQueryString(app_path(session), mode = "replace")
       }
     }
   })
+
+  # Keep the address bar in step with the selection, so the page URL is always
+  # a shareable link to the selected area
+  observeEvent(input$polygon_select, {
+    if (isTruthy(input$polygon_select)) {
+      updateQueryString(
+        paste0(app_path(session), "?area=", URLencode(input$polygon_select, reserved = TRUE)),
+        mode = "replace"
+      )
+    } else {
+      updateQueryString(app_path(session), mode = "replace")
+    }
+  }, ignoreInit = TRUE)
   
   # Render the map
   output$map <- renderLeaflet({
     leaflet(sf_data) %>%
       addProviderTiles(providers$Esri.WorldImagery, group = "Satellite View") %>%
       addTiles(group = "Street View") %>%
+      # Count circle: a thin white line over a faint dark one, so it shows on
+      # both the satellite and the street basemap
+      addPolylines(
+        data = st_cast(count_circle, "LINESTRING"),
+        color = "black",
+        weight = 3,
+        opacity = 0.3,
+        group = "Count circle",
+        options = pathOptions(interactive = FALSE)
+      ) %>%
+      addPolylines(
+        data = st_cast(count_circle, "LINESTRING"),
+        color = "white",
+        weight = 1,
+        opacity = 0.9,
+        group = "Count circle",
+        options = pathOptions(interactive = FALSE)
+      ) %>%
       addPolygons(
         data = sf_data,
         color = "blue",
@@ -85,8 +206,10 @@ server <- function(input, output, session) {
       ) %>%
       addLayersControl(
         baseGroups = c("Satellite View", "Street View"),
+        overlayGroups = "Count circle",
         options = layersControlOptions(collapsed = FALSE)
-      )
+      ) %>%
+      fit_full_extent()
   })
   
   # Click on a polygon to update the selectInput
@@ -100,7 +223,6 @@ server <- function(input, output, session) {
   observeEvent(input$polygon_select, {
     # An empty value means no area is selected
     if (!isTruthy(input$polygon_select)) {
-      selected_description("Select an area to see its description.")
       selected_birdview_url(NULL)
       
       leafletProxy("map") %>%
@@ -109,8 +231,6 @@ server <- function(input, output, session) {
       selected_polygon <- sf_data %>% filter(Name == input$polygon_select)
       
       if (nrow(selected_polygon) > 0) {
-        selected_description(selected_polygon$Description)
-        
         leafletProxy("map") %>%
           clearGroup("highlight") %>%
           addPolygons(
@@ -136,7 +256,12 @@ server <- function(input, output, session) {
   })
   
   output$description_text <- renderUI({
-    HTML(selected_description())
+    if (!isTruthy(input$polygon_select)) {
+      return(tags$p("Select an area to see its description."))
+    }
+    selected_polygon <- sf_data %>% filter(Name == input$polygon_select)
+    req(nrow(selected_polygon) > 0)
+    render_description(selected_polygon$Description[1])
   })
   
   output$hotspot_links <- renderUI({
@@ -236,47 +361,24 @@ server <- function(input, output, session) {
     )
     
     tagList(
-      tags$p(
-        "Click ",
-        tags$a(href = recent_url, target = "_blank", "here"),
-        " for recent observations of target species within this area."
-      ),
-      tags$p(
-        "To view historical records of target species in December and January in this area, click ",
-        tags$a(href = dec_jan_url, target = "_blank", "here.")
-      )
-    )
-  })
-  
-  output$shareable_link <- renderUI({
-    if (isTruthy(input$polygon_select)) {
-      shareable_url <- paste0(
-        "https://linusblomqvist.shinyapps.io/sb_cbc_area_map/?area=",
-        URLencode(input$polygon_select)
-      )
       tags$p(tags$a(
-        href = shareable_url,
+        href = recent_url,
         target = "_blank",
-        rel = "noopener noreferrer",
-        "Shareable link to this area"
+        "Recent observations of target species"
+      )),
+      tags$p(tags$a(
+        href = dec_jan_url,
+        target = "_blank",
+        "All December-January records of target species"
       ))
-    } else {
-      HTML("<p>Select an area to generate a shareable link.</p>")
-    }
+    )
   })
   
   observeEvent(input$reset_map, {
     updateSelectInput(session, "polygon_select", selected = "")
-    bbox <- st_bbox(sf_data)
     leafletProxy("map") %>%
       clearGroup("highlight") %>%
-      fitBounds(
-        lng1 = as.numeric(bbox$xmin),
-        lat1 = as.numeric(bbox$ymin),
-        lng2 = as.numeric(bbox$xmax),
-        lat2 = as.numeric(bbox$ymax)
-      )
-    selected_description("Select an area to see its description.")
+      fit_full_extent()
     selected_birdview_url(NULL)
   })
 }
