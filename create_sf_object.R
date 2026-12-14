@@ -84,6 +84,30 @@ sb_cbc_areas <- bind_cols(sb_cbc_areas, extract_coordinates(sb_cbc_areas) %>%
 
 sb_cbc_areas_with_hotspots <- st_join(sb_cbc_areas, hotspots %>% select(code, hotspot_name))
 
+# Drop eBird hotspot URLs from an area's description when that hotspot is
+# already linked under "eBird hotspot information" for the same area.
+# A URL for a hotspot that is not linked there is kept.
+area_hotspot_codes <- sb_cbc_areas_with_hotspots %>%
+  st_drop_geometry() %>%
+  filter(!is.na(code)) %>%
+  group_by(Name) %>%
+  summarize(codes = list(code))
+
+drop_linked_hotspot_urls <- function(description, codes) {
+  if (is.na(description)) return(description)
+  cleaned <- str_replace_all(
+    description,
+    "https?://(www\\.)?ebird\\.org/hotspot/L\\d+\\S*",
+    function(url) ifelse(str_extract(url, "L\\d+") %in% codes, "", url)
+  )
+  if (identical(cleaned, description)) description else str_squish(cleaned)
+}
+
+sb_cbc_areas <- sb_cbc_areas %>%
+  left_join(area_hotspot_codes, by = "Name") %>%
+  mutate(Description = map2_chr(Description, codes, drop_linked_hotspot_urls)) %>%
+  select(-codes)
+
 hyperlink_data <- sb_cbc_areas_with_hotspots %>%
   filter(!is.na(hotspot_name)) %>%  # Exclude polygons with no associated hotspots
   group_by(Name) %>%  # Group by polygon geometry
