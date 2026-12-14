@@ -22,8 +22,9 @@ ui <- fluidPage(
       selectInput(
         inputId = "polygon_select",
         label = NULL,
-        choices = c("None", sf_data$Name),
-        selected = "None"
+        # The empty-valued choice is shown as grayed-out placeholder text
+        choices = c("Type a name or click the map" = "", sf_data$Name),
+        selected = ""
       ),
       actionButton("reset_map", "Reset map"),
       hr(),
@@ -97,9 +98,8 @@ server <- function(input, output, session) {
   
   # Update based on polygon selection
   observeEvent(input$polygon_select, {
-    req(input$polygon_select)
-    
-    if (input$polygon_select == "None") {
+    # An empty value means no area is selected
+    if (!isTruthy(input$polygon_select)) {
       selected_description("Select an area to see its description.")
       selected_birdview_url(NULL)
       
@@ -140,9 +140,11 @@ server <- function(input, output, session) {
   })
   
   output$hotspot_links <- renderUI({
-    req(input$polygon_select)
+    if (!isTruthy(input$polygon_select)) {
+      return(HTML("<p>Select an area to see its eBird hotspots.</p>"))
+    }
     selected_polygon <- sf_data %>% filter(Name == input$polygon_select)
-    
+
     if (nrow(selected_polygon) > 0 && !is.na(selected_polygon$hyperlinks)) {
       HTML(paste0("<p>", selected_polygon$hyperlinks, "</p>"))
     } else {
@@ -152,7 +154,9 @@ server <- function(input, output, session) {
   
   # --- BirdView v5 URLs using coords_formatted as latlon ---
   output$recent_observations <- renderUI({
-    req(input$polygon_select)
+    if (!isTruthy(input$polygon_select)) {
+      return(HTML("<p>Select an area to see its target species.</p>"))
+    }
     selected_polygon <- sf_data %>% dplyr::filter(Name == input$polygon_select)
     
     if (nrow(selected_polygon) == 0) {
@@ -245,8 +249,7 @@ server <- function(input, output, session) {
   })
   
   output$shareable_link <- renderUI({
-    req(input$polygon_select)
-    if (input$polygon_select != "None") {
+    if (isTruthy(input$polygon_select)) {
       shareable_url <- paste0(
         "https://linusblomqvist.shinyapps.io/sb_cbc_area_map/?area=",
         URLencode(input$polygon_select)
@@ -263,7 +266,7 @@ server <- function(input, output, session) {
   })
   
   observeEvent(input$reset_map, {
-    updateSelectInput(session, "polygon_select", selected = "None")
+    updateSelectInput(session, "polygon_select", selected = "")
     bbox <- st_bbox(sf_data)
     leafletProxy("map") %>%
       clearGroup("highlight") %>%
