@@ -192,8 +192,8 @@ server <- function(input, output, session) {
     recent_url <- paste0(
       base_url,
       "&latlon=", latlon_param,
-      "&withinArea=0",
-      "&source=",
+      "&withinArea=1",
+      "&source=eBird%20checklists",
       "&", species_query,
       "&photosOnly=0",
       "&otherTaxa=0",
@@ -213,8 +213,8 @@ server <- function(input, output, session) {
     dec_jan_url <- paste0(
       base_url,
       "&latlon=", latlon_param,
-      "&withinArea=0",
-      "&source=",
+      "&withinArea=1",
+      "&source=eBird%20checklists",
       "&", species_query,
       "&photosOnly=0",
       "&otherTaxa=0",
