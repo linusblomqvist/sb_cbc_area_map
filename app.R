@@ -370,7 +370,10 @@ server <- function(input, output, session) {
         href = dec_jan_url,
         target = "_blank",
         "All December-January records of target species"
-      ))
+      )),
+      # BirdView needs this setting for some results, and it can't be set
+      # through the link
+      helpText("In BirdView, check the 32GB box (top left) for results to display correctly.")
     )
   })
   
